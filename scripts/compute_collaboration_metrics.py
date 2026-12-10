@@ -6,6 +6,8 @@ from typing import Dict, Any, List, Tuple, Union
 import numpy as np
 from scipy import stats
 
+from standard_error import ratio_and_se
+
 def compute_statistics(
     data: List[Union[float, int]]
 ) -> Tuple[float, float, Tuple[float, float]]:
@@ -229,10 +231,21 @@ def main(output_dir: str,dataset: str, recompute: bool = False) -> None:
     total_tasks_all = sum(metrics_for_all_episodes["tasks_all"])
     total_tasks_agents = sum(metrics_for_all_episodes["tasks_agent_0"]) + sum(metrics_for_all_episodes["tasks_agent_1"])
     ratio_extraneous_actions_sum_averaged = (total_tasks_all - total_tasks_agents) / total_tasks_all if total_tasks_all > 0 else 0
+    # Its standard error, clustered by episode
+    extraneous_actions = [
+        tasks_all - tasks_agent_0 - tasks_agent_1
+        for tasks_all, tasks_agent_0, tasks_agent_1 in zip(
+            metrics_for_all_episodes["tasks_all"],
+            metrics_for_all_episodes["tasks_agent_0"],
+            metrics_for_all_episodes["tasks_agent_1"],
+        )
+    ]
+    _, ratio_extraneous_actions_sum_averaged_std_err = ratio_and_se(extraneous_actions, metrics_for_all_episodes["tasks_all"])
 
     metrics = {
         **stats_dict,
         "ratio_extraneous_actions_sum_averaged": ratio_extraneous_actions_sum_averaged,
+        "ratio_extraneous_actions_sum_averaged_std_err": ratio_extraneous_actions_sum_averaged_std_err,
     }
 
     print(f"Computed collaboration metrics: {metrics}")

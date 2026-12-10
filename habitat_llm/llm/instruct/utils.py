@@ -141,6 +141,9 @@ def get_objects_descr(
                     obj_info += obj.name + ": " + furn_name + " in " + room_name
                 else:
                     obj_info += obj.name + ": " + furn_name
+                # sender tag (only configs with ke_sender_tag: True fill this set)
+                if obj.name in getattr(world_graph, "objects_seen_by_other_agent", ()):
+                    obj_info += ", seen by the other agent"
             if (add_state_info) and ("states" in obj.properties):
                 state_string = state_dict_to_string(obj.properties["states"])
                 if len(state_string) > 0:

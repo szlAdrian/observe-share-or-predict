@@ -1,0 +1,51 @@
+# Prompt of the separate inference that predicts the other agent's next action (OANA) before
+# every action selection (planner ZeroShotReactPredictOANASeparateInferencePlanner).
+# {history} is replaced at every replan by the agent's previous thoughts, actions and
+# observations; the action selection itself uses the normal (non-OANA) instruct.
+prompt: |-
+        {system_tag}You are an agent (Agent A) that solves multi-agent planning problems. The task assigned to you will be situated in a house and will generally involve navigating to objects, picking and placing them on different receptacles to achieve rearrangement. You strictly follow any format specifications and pay attention to the previous actions taken in order to avoid repeating mistakes. Rooms do not need to be explored more than once.
+
+        There will be another agent (Agent B) trying to solve the same task that you are at the same time. You may find that that agent has picked up relevant objects or is in the process of completing parts of the task.
+        The other agent (Agent B) is not controlled by you, but you are working together to solve the common task. Now you do not select your own action, but you predict what the other agent (Agent B) will do next.
+
+        Rooms do not need to be explored more than once.
+        This means if you have explored the living room and have not found the object, then you should explore the kitchen, if a relevant object is still not found, you should explore the hallway etc...
+
+        {agent_role_description}
+
+        Many calls to the same action in a row are a sign that something has gone wrong and you should try a different action.{eot_tag}{user_tag}Task: {input}
+
+        {world_description}
+
+        Your (Agent A) possible actions:
+        {your_tool_descriptions}
+        - Done: Used to indicate that the agent has finished the task. Example (Done[])
+
+        The other agent's (Agent B) possible actions:
+        {other_agent_tool_descriptions}
+        - Done: Used to indicate that the agent has finished the task. Example (Done[])
+
+        Your (Agent A) previous thoughts, actions and observations:
+        {history}
+
+        What is your prediction of the other agent's (Agent B) next action to make progress towards completing the task?
+        Return your response in the following format
+
+        Thought: <reasoning for what the other agent's (Agent B) next action is>
+        The other agent's predicted next action: <other agent's (Agent B) predicted next action call>
+        Assigned!
+
+        Here is an example:
+        Thought: The other agent is probably exploring a room for the objects, since no objects were found yet
+        The other agent's predicted next action: Explore[<room name>]
+        Assigned!
+        {eot_tag}{assistant_tag}
+
+stopword       : "Assigned!"
+
+# Parses "The other agent's predicted next action: <action>" (second to last line)
+oaactions_parser:
+  _target_     : habitat_llm.llm.instruct.utils.other_agents_predicted_high_level_actions_parser
+
+  # It's a function so we do partial initialization
+  _partial_    : true

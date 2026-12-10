@@ -5,7 +5,6 @@
 import time
 from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
 
-from build.lib.habitat_llm.utils import world_graph
 from habitat_llm.llm.instruct.utils import get_objects_descr
 from habitat_llm.planner import LLMPlanner
 from habitat_llm.utils.grammar import (
