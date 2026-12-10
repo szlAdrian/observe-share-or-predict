@@ -264,7 +264,7 @@ class Planner:
                 ) or (self.env_interface.conf.get(
                         "robot_asymmetry", False
                     ) and self.env_interface.conf.get(
-                        "observe_oaa_same_room", False
+                        "share_perception_same_room", False
                     ) and are_agents_in_same_room):
                     # print('-----------------------')
                     # print(

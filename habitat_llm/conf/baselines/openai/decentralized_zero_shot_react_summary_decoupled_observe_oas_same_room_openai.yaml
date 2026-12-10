@@ -15,6 +15,7 @@ agent_asymmetry: True
 robot_asymmetry: True
 update_other_agent_world_graph_by_agent_action: False
 observe_oaa_same_room: True 
+share_perception_same_room: True
 world_model:
   partial_obs: True
 

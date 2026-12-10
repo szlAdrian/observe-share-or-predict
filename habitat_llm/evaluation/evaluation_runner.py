@@ -301,6 +301,21 @@ class EvaluationRunner:
                     file.write(planner_infos[-1]["prompts"][agent.uid])
 
             # -----------------------------------------------
+            # Save the last prompt of the separate inference that predicts
+            # the other agent's next action (only planners that have one)
+            # -----------------------------------------------
+            if agent.uid in planner_infos[-1].get("oana_prediction_prompts", {}):
+                file_path_prediction_prompts = os.path.join(
+                    self.output_dir,
+                    "prompts_oana_prediction",
+                    str(agent.uid),
+                    f"prompt-{self.episode_filename}-{str(agent.uid)}.txt",
+                )
+                os.makedirs(os.path.dirname(file_path_prediction_prompts), exist_ok=True)
+                with open(file_path_prediction_prompts, "w") as file:
+                    file.write(planner_infos[-1]["oana_prediction_prompts"][agent.uid])
+
+            # -----------------------------------------------
             # Save traces
             # Skips special tokens and few shot examples
             # -----------------------------------------------
@@ -344,7 +359,7 @@ class EvaluationRunner:
         }
 
         # Declare keys to exclude
-        keys_to_exclude = ["prompts", "traces", "print", "print_no_tags"]
+        keys_to_exclude = ["prompts", "traces", "print", "print_no_tags", "oana_prediction_prompts"]
 
         # Add planner info at each step
         for i, planner_info in enumerate(planner_infos):

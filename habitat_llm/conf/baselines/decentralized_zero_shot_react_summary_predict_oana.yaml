@@ -30,6 +30,8 @@ evaluation:
           replanning_threshold: 50
           llm:
             inference_mode: "rlm"
+          instruct:
+            end_expression: "My next action: Done[]"
     agent_1:
       planner:
         plan_config:
@@ -40,3 +42,5 @@ evaluation:
           replanning_threshold: 50
           llm:
             inference_mode: "rlm"
+          instruct:
+            end_expression: "My next action: Done[]"

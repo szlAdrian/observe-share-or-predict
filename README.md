@@ -1,17 +1,19 @@
 # Observe, Share, or Predict? Disentangling Partner Information in Embodied Multi-Agent Collaboration
-This repository is extending facebookresearch's [partnr-planner](https://github.com/facebookresearch/partnr-planner) from commit [ddfff19](https://github.com/facebookresearch/partnr-planner/commit/ddfff19f4b6c098a31edea4d19e7b75db72433c2). We introduce a new Decoupled Partial observability regime, augment agents with Other Agent State (OAS) observation and object Knowledge Exchange (KE) when agents are co-located, and Other Agent Next Action (OANA) prediction. It includes instructions for downloading and running the PARTNR benchmark and our experiments in the Habitat simulator and implements Large Language Model (LLM) based planners.
+This repository is extending facebookresearch's [partnr-planner](https://github.com/facebookresearch/partnr-planner) from commit [ddfff19](https://github.com/facebookresearch/partnr-planner/commit/ddfff19f4b6c098a31edea4d19e7b75db72433c2). We introduce a new Decoupled Partial observability regime, augment agents with Shared Perception in the Same Room (SPSR), Other Agent State (OAS) observation, and object Knowledge Exchange (KE) when agents are co-located, and Other Agent Next Action (OANA) prediction. It includes instructions for downloading and running the PARTNR benchmark and our experiments in the Habitat simulator and implements Large Language Model (LLM) based planners.
 
 <img src="docs/oas_oana_pred_vertical_400.jpg" width="100%"/>
 
 In [PARTNR's](https://github.com/facebookresearch/partnr-planner) decentralized baseline, the robot agent has access to the human agent's perception. For this reason, we introduce the Decoupled Partial Observability in PARTNR, where the robot agent doesn't have this access anymore, and both agents use only their own perception in the simulator.
 
-If the agents are allowed to observe the OAS, then if they are in the same room, they share perception (to avoid inconsistencies between perceived objects and OAS observation), and they also observe the state sequence of the partner agent. If the agents are in different rooms, their OAS observation is 'Acting in another room'. In Full Observability, the agents always observe the OAS.
+With SPSR, while the agents are in the same room, each agent's world graph is updated from the current observations of both agents and from the results of the partner's actions. When they are in different rooms, each agent uses only its own perception. SPSR can be enabled on its own, without OAS observation or KE. In the Full Observability scenario, the agents use the full world graph, so this setting is not applicable.
 
-To allow more interaction between the agents, who are in the same room, they can also change their knowledge about their observed objects (KE). In the Full Observability scenario, the agents use the full world graph, so this setting is not applicable.
+If the agents are allowed to observe the OAS, then while they are in the same room, they also observe the state sequence of the partner agent. In our Decoupled Partial Observability experiments, OAS observation is always combined with SPSR, to avoid inconsistencies between perceived objects and OAS observation. If the agents are in different rooms, their OAS observation is 'Acting in another room'. In Full Observability, the agents always observe the OAS.
+
+To allow more interaction between the agents, who are in the same room, they can also exchange their knowledge about their observed objects (KE). While SPSR shares only what the agents currently perceive, KE also shares the objects and receptacles they observed earlier, including in other rooms. KE requires SPSR. In the Full Observability scenario, the agents use the full world graph, so this setting is not applicable.
 
 At each replanning, if enabled, the agents can also reason about and predict the OANA.
 
-In our [paper](), we test and analyze the role of OAS observation, the object KE, and the OANA prediction in multi-agent collaboration.
+In our [paper](), we test and analyze the role of SPSR, OAS observation, the object KE, and the OANA prediction in multi-agent collaboration.
 
 ## Overview
 
@@ -40,7 +42,7 @@ Below are the details of various important directories and classes.
 
 ## Decoupled architecture with Other Agent’s State (OAS) observation and Other Agent’s Next Action (OANA) prediction.
 
-Both agents build a world graph using their own environmental object observations and their actions. The graph’s nodes represent the house, rooms, furniture, receptacles, objects, and the agents. The edges represent the type of relation between them. If allowed, the agents also observe the OAS and exchange their knowledge about the objects when they are in the same room. Their high-level LLM planners call a High-Level Action (at replanning) and the corresponding low-level skills (action execution in the simulator), and predict the OANA. The predicted OANA is then compared with the next target action retrieved from the list of All Called High-Level Actions of the other agent.
+Both agents build a world graph using their own environmental object observations and their actions. The graph’s nodes represent the house, rooms, furniture, receptacles, objects, and the agents. The edges represent the type of relation between them. If allowed, when they are in the same room, the agents also share their perception, observe the OAS, and exchange their knowledge about the objects. Their high-level LLM planners call a High-Level Action (at replanning) and the corresponding low-level skills (action execution in the simulator), and predict the OANA. The predicted OANA is then compared with the next target action retrieved from the list of All Called High-Level Actions of the other agent.
 
 <p align="center">
   <img src="docs/architecture_figure.png" width="65%"/>
@@ -64,18 +66,38 @@ python -m habitat_llm.examples.planner_demo --config-name baselines/decentralize
     evaluation.agents.agent_1.planner.plan_config.llm.generation_params.engine=meta-llama/Meta-Llama-3-8B-Instruct
 ```
 ### Experiment configs
-Use the command above with the appropriate configs below to run experiments with Decoupled Partial or Full Observability, OAS observation, object KE, and OANA prediction.
+Use the command above with the appropriate configs below to run experiments with Decoupled Partial or Full Observability, SPSR, OAS observation, object KE, and OANA prediction.
+
+Decoupled Partial Observability:
 
 ```bash
 baselines/decentralized_zero_shot_react_summary_decoupled.yaml 
 baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_same_room_shared_perception.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_and_same_room_shared_perception.yaml
 baselines/decentralized_zero_shot_react_summary_decoupled_same_room_knowledge_exchange.yaml 
 baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_and_same_room_knowledge_exchange.yaml 
+baselines/decentralized_zero_shot_react_summary_decoupled_same_room_knowledge_exchange_noisy.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_and_same_room_knowledge_exchange_noisy.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_same_room_knowledge_exchange_sender_tagged.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_and_same_room_knowledge_exchange_sender_tagged.yaml
 baselines/decentralized_zero_shot_react_summary_decoupled_observe_oas_same_room.yaml 
 baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_and_observe_oas_same_room.yaml 
 baselines/decentralized_zero_shot_react_summary_decoupled_observe_oas_same_room_knowledge_exchange.yaml 
 baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_and_observe_oas_same_room_knowledge_exchange.yaml 
 ```
+
+Decoupled Partial Observability with the OANA predicted in a separate inference (see [OANA prediction in a separate inference](#oana-prediction-in-a-separate-inference)):
+
+```bash
+baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_separate_inference.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_separate_inference_and_same_room_shared_perception.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_separate_inference_and_same_room_knowledge_exchange.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_separate_inference_and_observe_oas_same_room.yaml
+baselines/decentralized_zero_shot_react_summary_decoupled_predict_oana_separate_inference_and_observe_oas_same_room_knowledge_exchange.yaml
+```
+
+Full Observability:
 
 ```bash
 baselines/decentralized_zero_shot_react_summary_full_obs.yaml 
@@ -83,6 +105,72 @@ baselines/decentralized_zero_shot_react_summary_predict_oana_full_obs.yaml
 baselines/decentralized_zero_shot_react_summary_observe_oas_full_obs.yaml 
 baselines/decentralized_zero_shot_react_summary_predict_oana_and_observe_oas_full_obs.yaml 
 ```
+
+The same-room settings are controlled by three top-level config parameters. They are used with Decoupled Partial Observability (`agent_asymmetry: True`, `robot_asymmetry: True`, `world_model.partial_obs: True`) and default to `False` when not set:
+
+| Parameter | Setting | Effect |
+|---|---|---|
+| `share_perception_same_room` | SPSR | While the agents are in the same room, both world graphs are updated from both agents' observations and from the partner's action results. |
+| `observe_oaa_same_room` | OAS | Restricts the observed state history of the partner to what happened in the same room. The history is added to the prompt by the `*_observe_oas_planner` configs (`other_agents_action: True`). |
+| `exchange_obs_same_room` | KE | While the agents are in the same room, they exchange all objects and receptacles they have observed so far. Has no effect unless `share_perception_same_room` is `True`. |
+
+The Decoupled Partial Observability experiments set them as follows. Each row has a variant with and without OANA prediction, which does not change these parameters:
+
+| Experiment | `share_perception_same_room` | `observe_oaa_same_room` | `exchange_obs_same_room` |
+|---|---|---|---|
+| Decoupled | not set | not set | not set |
+| + SPSR | `True` | `False` | not set |
+| + KE | `True` | `False` | `True` |
+| + OAS | `True` | `True` | not set |
+| + OAS + KE | `True` | `True` | `True` |
+
+#### KE with noise and latency
+
+The two `*_knowledge_exchange_noisy` configs are the KE-only experiments (without OAS) with real-world imperfections in the exchange. They add a `ke_noise` block; without it, or with `prob: 0`, KE works exactly as described above.
+
+```yaml
+ke_noise:
+  prob: 0.15            # share of corrupted sharing events
+  drop_weight: 1.0      # how prob is split between the three kinds below
+  mislocate_weight: 1.0
+  delay_weight: 1.0
+  delay_min_steps: 100  # delay in simulator steps (about 1-2 replanning steps)
+  delay_max_steps: 400
+  seed: 0
+```
+
+While the agents are in the same room, every object that one agent knows and the other does not know yet (and does not perceive itself at that moment) is one sharing event per encounter, i.e. per period in the same room. Objects that both agents know are refreshed as in the noiseless KE. A sharing event is corrupted with probability `prob`, split by the weights into:
+
+- **drop**: the object is not shared during this encounter;
+- **mislocate**: the object is reported on a receptacle of another, randomly chosen furniture;
+- **delay**: the object arrives `delay_min_steps`..`delay_max_steps` simulator steps later, with its location at the time of sharing, also if the agents have separated in the meantime. It is discarded if the receiver has seen the object itself since then or if an agent is holding it.
+
+Objects held by an agent are always shared without noise. A wrong location is corrected when the receiver sees the object itself, or by the refresh at the next encounter. The draws are seeded by `seed` and the episode id, so all configs get the same draws in the same episode. The counts per episode are written to `episode_result_log.csv` as `ke_share_events`, `ke_shared_ok`, `ke_dropped`, `ke_mislocated`, `ke_delayed`, `ke_delayed_delivered` and `ke_delayed_discarded`. The implementation is `EnvironmentInterface.noisy_knowledge_exchange` in [environment_interface.py](./habitat_llm/agent/env/environment_interface.py). There are no API variants of these configs yet.
+
+#### Sender-tagged KE
+
+The two `*_knowledge_exchange_sender_tagged` configs are the KE-only experiments (without OAS) with `ke_sender_tag: True`. Objects that reach an agent's world graph through the other agent, via shared perception or KE, are marked in the agent's prompt when they are new to the agent or their location changed:
+
+```
+<object>: <furniture> in <room>, seen by the other agent
+```
+
+The mark is removed as soon as the agent perceives the object itself, also in a new location, and is added again if the other agent later reports it somewhere else. Held objects are never marked. Nothing else in the prompt changes. Without `ke_sender_tag`, or with full observability, the prompt is the same as before. The counts per episode are written to `episode_result_log.csv` as `ke_tagged` and `ke_tag_cleared`. The implementation is `EnvironmentInterface.update_ke_sender_tags` in [environment_interface.py](./habitat_llm/agent/env/environment_interface.py) and the mark is added in `get_objects_descr` in [utils.py](./habitat_llm/llm/instruct/utils.py). There are no API variants of these configs yet.
+
+#### OANA prediction in a separate inference
+
+The `*_predict_oana_separate_inference*` configs (decoupled baseline, SPSR, KE, OAS, OAS + KE) predict the OANA in a separate LLM inference before every action selection, instead of in the same inference as the `*_predict_oana*` configs:
+
+1. **Prediction inference** ([zero_shot_prompt_predict_oana_separate_inference.yaml](./habitat_llm/conf/instruct/zero_shot_prompt_predict_oana_separate_inference.yaml)): the prompt has the task, the world description, the agent's own and the other agent's action space, and the agent's previous thoughts, actions and observations (the same object observations and, with OAS, the other agent's state history, as in the action selection; without the earlier predictions). The agent reasons about the other agent and predicts its next action.
+2. **Action selection**: the prompt of the corresponding non-OANA config (`zero_shot_prompt`, without the other agent's action space), with the prediction as an observation after the latest object observations:
+
+```
+The other agent's predicted next action: <action_name>[<parameters>]
+```
+
+Both inferences are grammar-constrained (`constrained_generation`); the predicted action uses object classes as in the `*_predict_oana*` configs. A predicted `Done[]` does not end the agent: only the action line of the action selection does. A prediction that cannot be parsed is shown as `unknown`. The predictions are evaluated as in the `*_predict_oana*` configs (`pred_oaa_same_inference_mode: True`), so `scripts/oana_pred_eval.py` works the same way. The last prediction prompt of each agent is saved to `prompts_oana_prediction/` next to `prompts/`, and the prediction outputs are in the traces. Every replanning step makes two LLM calls. The implementation is [zero_shot_react_predict_oana_separate_inference_planner.py](./habitat_llm/planner/zero_shot_react_predict_oana_separate_inference_planner.py). There are no API variants of these configs yet.
+
+`share_perception_same_room` was split out of `observe_oaa_same_room`, which previously also enabled shared perception. Custom configs that set `observe_oaa_same_room: True` must now also set `share_perception_same_room: True` to keep the earlier behavior.
 
 ## Inference backends
 
@@ -152,6 +240,8 @@ The API configs mirror the local ones. The full name is `baselines/<provider>/de
 |---|---|
 | Decoupled Partial Observability | `decoupled` |
 | + OANA | `decoupled_predict_oana` |
+| + SPSR | `decoupled_same_room_shared_perception` |
+| + OANA + SPSR | `decoupled_predict_oana_same_room_shared_perception` |
 | + KE | `decoupled_same_room_knowledge_exchange` |
 | + OANA + KE | `decoupled_predict_oana_same_room_knowledge_exchange` |
 | + OAS | `decoupled_observe_oas_same_room` |
@@ -163,8 +253,10 @@ The API configs mirror the local ones. The full name is `baselines/<provider>/de
 | Full Observability + OAS | `observe_oas_full_obs` |
 | Full Observability + OANA + OAS | `predict_oana_and_observe_oas_full_obs` |
 
+The OAS and KE settings also enable SPSR (see [Experiment configs](#experiment-configs)).
+
 Notes for the API backends:
-- Both agents use the same model unless you give `agent_0` and `agent_1` different `generation_params.model` values. The OANA prediction is produced in the same LLM call as the agent's own next action, so there is no separate model to configure for it.
+- Both agents use the same model unless you give `agent_0` and `agent_1` different `generation_params.model` values. In the API configs, the OANA prediction is produced in the same LLM call as the agent's own next action, so there is no separate model to configure for it.
 - `num_proc` is the number of episodes run in parallel, and therefore the number of concurrent API requests. Lower it if you hit the provider's rate limits (free OpenRouter models in particular).
 - Grammar-constrained decoding is not available through the chat APIs: `constrained_generation` has no effect here and the output format is enforced only by the prompt.
 - Each replanning step is a paid API call. Try a run on `val_mini.json.gz` before starting a full `val` run.
@@ -199,10 +291,18 @@ Server setup, the 70B 4-bit variant, running the server in a separate docker con
 You can check the progress of the run and the results so far using
 `python scripts/read_results.py <output_dir>/<dataset_name>`. The default `output_dir` is `outputs/habitat_llm/<timestamp>-<dataset_name>`. This can be overridden using the `paths.results_dir` and `evaluation.output_dir` configuration elements. The output directory also contains the full text traces of the rollouts and other statistics.
 
+The scripts below report standard errors clustered by episode: for means over episodes the sample standard deviation divided by √n, for ratios of sums (e.g. accuracies over all predictions) the linearized (delta method) standard error.
+
 ## Compute task metrics
 ```bash
 python scripts/compute_metrics_summary.py <experiment_folder>
 ```
+
+## Count reached caps and compute the finish order
+```bash
+python scripts/compute_termination_metrics.py <experiment_folder> --dataset val
+```
+Reports how often LLM outputs reach the token cap, and episodes the simulator step cap and the replanning cap, how often each agent finishes first, and the simulator steps of the successful episodes before and after that point.
 
 ## Compute collaboration metrics
 ```bash
@@ -213,6 +313,7 @@ python scripts/compute_collaboration_metrics.py --output-dir <experiment_folder>
 ```bash
 python scripts/oana_pred_eval.py <relative_path_to_experiment_folder>
 ```
+The scores are reported for all predictions, and for those made before and after the partner finished.
 
 ## Testing episodes
 

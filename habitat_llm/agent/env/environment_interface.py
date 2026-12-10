@@ -2,7 +2,9 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+import copy
 import glob
+import hashlib
 import json
 import os
 from collections import OrderedDict, defaultdict
@@ -30,7 +32,19 @@ from habitat_llm.sims.metadata_interface import get_metadata_dict_from_config
 from habitat_llm.utils.core import separate_agent_idx
 
 # LOCAL
-from habitat_llm.world_model import DynamicWorldGraph, Graph, House, WorldGraph
+from habitat_llm.world_model import (
+    DynamicWorldGraph,
+    Floor,
+    Furniture,
+    Graph,
+    House,
+    Human,
+    Object,
+    Receptacle,
+    SpotRobot,
+    WorldGraph,
+)
+from habitat_llm.world_model.world_graph import flip_edge
 
 if hasattr(torch, "inference_mode"):
     inference_mode = torch.inference_mode
@@ -198,6 +212,11 @@ class EnvironmentInterface:
         self.full_world_graph = WorldGraph()
         most_recent_graph = self.perception.initialize(False)
         self.full_world_graph.update(most_recent_graph, False, "gt", add_only=True)
+
+        # state of the noisy and delayed knowledge exchange, if it is enabled
+        self.reset_ke_noise()
+        # objects tagged as seen by the other agent, if the sender tag is enabled
+        self.reset_ke_sender_tag()
 
         # based on the type of world-model being used, setup the data-source
         if self.conf.world_model.type == "concept_graph":
@@ -497,9 +516,9 @@ class EnvironmentInterface:
             observation_sources = []
             are_agents_in_same_room = self.full_world_graph.get_room_for_entity(self.full_world_graph.get_spot_robot()) == self.full_world_graph.get_room_for_entity(self.full_world_graph.get_human())
             if (self.conf.get("robot_asymmetry", False) and 
-                not self.conf.get("observe_oaa_same_room", False) 
+                not self.conf.get("share_perception_same_room", False) 
             ) or (self.conf.get("robot_asymmetry", False) and 
-                  self.conf.get("observe_oaa_same_room", False) and 
+                  self.conf.get("share_perception_same_room", False) and 
                   not are_agents_in_same_room):
                 # robot's world-graph only uses robot's own observations
                 observation_sources = [str(self.robot_agent_uid)]
@@ -515,9 +534,9 @@ class EnvironmentInterface:
 
             # Get human subgraph
             if (self.conf.agent_asymmetry and 
-                not self.conf.get("observe_oaa_same_room", False) 
+                not self.conf.get("share_perception_same_room", False) 
             ) or (self.conf.agent_asymmetry and 
-                  self.conf.get("observe_oaa_same_room", False) and 
+                  self.conf.get("share_perception_same_room", False) and 
                   not are_agents_in_same_room):
                 # under asymmetry condition human's world-graph only uses human's own observations
                 observation_sources = [str(self.human_agent_uid)]
@@ -530,6 +549,17 @@ class EnvironmentInterface:
             most_recent_human_subgraph = self.perception.get_recent_subgraph(
                 observation_sources,
                 obs,
+            )
+
+            # where each agent locates its objects before the updates of this step
+            # (only with the sender tag)
+            tag_before = (
+                {
+                    uid: self._object_locations(self.world_graph[uid])
+                    for uid in (self.robot_agent_uid, self.human_agent_uid)
+                }
+                if self.ke_sender_tag_enabled()
+                else None
             )
 
             # Update robot graph
@@ -548,7 +578,21 @@ class EnvironmentInterface:
             # are in the same room under the appropriate settings they 
             # exchange their observations about all of the objects and 
             # receptacles they have observed
-            if self.conf.get("robot_asymmetry", False) and self.conf.get("observe_oaa_same_room", False) and self.conf.get("exchange_obs_same_room", False) and are_agents_in_same_room:
+            ke_enabled = (
+                self.conf.get("robot_asymmetry", False)
+                and self.conf.get("share_perception_same_room", False)
+                and self.conf.get("exchange_obs_same_room", False)
+            )
+            if ke_enabled and self.ke_noise_enabled():
+                # KE with noise and latency (only configs with ke_noise.prob > 0)
+                self.noisy_knowledge_exchange(
+                    are_agents_in_same_room,
+                    {
+                        self.robot_agent_uid: most_recent_robot_subgraph,
+                        self.human_agent_uid: most_recent_human_subgraph,
+                    },
+                )
+            elif ke_enabled and are_agents_in_same_room:
                 union_subgraph = self.get_union_objects_receptacles_subgraph(verbose=False)
                 # Merge union subgraph to both agents' graphs
                 self.world_graph[self.robot_agent_uid].update(
@@ -557,6 +601,9 @@ class EnvironmentInterface:
                 self.world_graph[self.human_agent_uid].update(
                     union_subgraph, self.partial_obs, self.wm_update_mode
                 )
+
+            if tag_before is not None:
+                self.update_ke_sender_tags(tag_before, obs)
 
         return
 
@@ -609,6 +656,322 @@ class EnvironmentInterface:
             self.partial_obs,
             "gt",  # human's WG is always updated in privileged mode
         )
+
+    # ------------------------------------------------------------------
+    # Sender tag ("seen by the other agent")
+    #
+    # Enabled only by a config with "ke_sender_tag: True"; with every other
+    # config the tag sets stay empty and the prompts are unchanged. After the
+    # world-graph updates of a simulator step (own and shared perception, KE),
+    # every object that is new in an agent's world graph or has a new location
+    # there, and that the agent does not see itself at that step, is tagged.
+    # The tag is removed when the agent sees the object itself (anywhere) and
+    # while an agent holds it. get_objects_descr() appends
+    # ", seen by the other agent" to the tagged objects. The tags are kept per
+    # world graph (not on the nodes, which can be shared between the graphs).
+    # ------------------------------------------------------------------
+
+    def ke_sender_tag_enabled(self) -> bool:
+        return bool(self.conf.get("ke_sender_tag", False)) and bool(self.partial_obs)
+
+    def reset_ke_sender_tag(self):
+        self.ke_tag_stats: Dict[str, int] = {}
+        if not self.ke_sender_tag_enabled():
+            return
+        for uid in (self.robot_agent_uid, self.human_agent_uid):
+            self.world_graph[uid].objects_seen_by_other_agent = set()
+        self.ke_tag_stats = {"ke_tagged": 0, "ke_tag_cleared": 0}
+
+    @staticmethod
+    def _object_locations(world_graph) -> Dict[str, Any]:
+        """Object name -> "held_robot", "held_human" or the name of its furniture
+        (None if unknown)."""
+        locations: Dict[str, Any] = {}
+        for obj in world_graph.get_all_objects() or []:
+            if world_graph.is_object_with_agent(obj, "robot"):
+                locations[obj.name] = "held_robot"
+            elif world_graph.is_object_with_agent(obj, "human"):
+                locations[obj.name] = "held_human"
+            else:
+                furniture = world_graph.find_furniture_for_object(obj)
+                locations[obj.name] = None if furniture is None else furniture.name
+        return locations
+
+    def _own_view_object_names(self, uid, obs) -> set:
+        """Objects in the agent's own field of view at this step (without the partner's view)."""
+        handles = self.perception.get_sim_handles_in_view(obs, [str(uid)])
+        to_name = self.perception.sim_handle_to_name
+        return {
+            to_name[h] for hs in handles.values() for h in hs if h in to_name
+        }
+
+    def update_ke_sender_tags(self, before: Dict[int, Dict[str, Any]], obs):
+        for uid in (self.robot_agent_uid, self.human_agent_uid):
+            wg = self.world_graph[uid]
+            if not hasattr(wg, "objects_seen_by_other_agent"):
+                wg.objects_seen_by_other_agent = set()
+            tags = wg.objects_seen_by_other_agent
+            own = self._own_view_object_names(uid, obs)
+            held_by_self = (
+                "held_robot" if uid == self.robot_agent_uid else "held_human"
+            )
+            after = self._object_locations(wg)
+            for name, location in after.items():
+                # seen by the agent itself, held by an agent, or just placed by
+                # the agent itself (often not in its own view at that step)
+                if (
+                    name in own
+                    or location in ("held_robot", "held_human")
+                    or before[uid].get(name) == held_by_self
+                ):
+                    if name in tags:
+                        tags.discard(name)
+                        self.ke_tag_stats["ke_tag_cleared"] += 1
+                elif name not in before[uid] or before[uid][name] != location:
+                    if name not in tags:
+                        tags.add(name)
+                        self.ke_tag_stats["ke_tagged"] += 1
+
+    # ------------------------------------------------------------------
+    # Knowledge Exchange (KE) with noise and latency
+    #
+    # Enabled only by a config with "ke_noise.prob" > 0; every other config
+    # uses the noiseless KE above, unchanged. While the agents are in the same
+    # room, every object that an agent would receive from its partner's world
+    # graph, does not know yet, and does not perceive itself at that moment is
+    # one sharing event per encounter (a period in the same room). Objects that
+    # both agents know are refreshed as in the noiseless KE. With probability
+    # ke_noise.prob the
+    # event is corrupted, split by the weights into:
+    #   drop:      the object is not shared during this encounter
+    #   mislocate: the object is reported on a receptacle of a wrong furniture
+    #   delay:     the object arrives ke_noise.delay_min_steps..delay_max_steps
+    #              simulator steps later, with its location at the sharing time;
+    #              it is discarded if the receiver has seen the object itself
+    #              since then or if an agent is holding it
+    # The draws are seeded by ke_noise.seed and the episode id, so every config
+    # gets the same draws in the same episode. Objects held by an agent are
+    # always shared without noise. The receiver's own perception overwrites a
+    # wrong location as soon as it sees the object.
+    # ------------------------------------------------------------------
+
+    KE_NOISE_STATS = (
+        "ke_share_events",
+        "ke_shared_ok",
+        "ke_dropped",
+        "ke_mislocated",
+        "ke_delayed",
+        "ke_delayed_delivered",
+        "ke_delayed_discarded",
+    )
+
+    def ke_noise_enabled(self) -> bool:
+        cfg = self.conf.get("ke_noise", None)
+        return cfg is not None and float(cfg.get("prob", 0.0)) > 0.0
+
+    def reset_ke_noise(self):
+        """Resets the noisy KE state at the start of an episode."""
+        self.ke_noise_stats: Dict[str, int] = {}
+        if not self.ke_noise_enabled():
+            return
+        cfg = self.conf.ke_noise
+        try:
+            episode_id = str(self.env.env.env._env.current_episode.episode_id)
+        except Exception:
+            episode_id = "none"
+        digest = hashlib.sha256(
+            f"{cfg.get('seed', 0)}-{episode_id}".encode()
+        ).hexdigest()
+        self._ke_rng = np.random.default_rng(int(digest[:16], 16))
+        self._ke_step = 0
+        self._ke_same_room_before = False
+        agents = (self.robot_agent_uid, self.human_agent_uid)
+        # outcome per receiver and object name, for the current encounter
+        self._ke_decisions: Dict[int, Dict[str, str]] = {uid: {} for uid in agents}
+        # simulator step at which each agent last perceived each object itself
+        self._ke_last_seen: Dict[int, Dict[str, int]] = {uid: {} for uid in agents}
+        # delayed objects: (due step, receiver, object name, event step, snapshot)
+        self._ke_pending: list = []
+        self.ke_noise_stats = {k: 0 for k in self.KE_NOISE_STATS}
+
+    def _ke_draw(self) -> str:
+        cfg = self.conf.ke_noise
+        prob = float(cfg.get("prob", 0.0))
+        weights = np.array(
+            [
+                float(cfg.get("drop_weight", 1.0)),
+                float(cfg.get("mislocate_weight", 1.0)),
+                float(cfg.get("delay_weight", 1.0)),
+            ]
+        )
+        u = self._ke_rng.random()
+        if u >= prob or weights.sum() <= 0:
+            return "ok"
+        bounds = np.cumsum(weights / weights.sum()) * prob
+        return ("drop", "mislocate", "delay")[int(np.searchsorted(bounds, u, side="right"))]
+
+    def _ke_held_object_names(self) -> set:
+        held = set()
+        for obj in self.full_world_graph.get_all_objects() or []:
+            if any(
+                isinstance(n, (Human, SpotRobot))
+                for n in self.full_world_graph.graph[obj]
+            ):
+                held.add(obj.name)
+        return held
+
+    def _ke_parent(self, obj):
+        """The receptacle, furniture or floor the object is on in the ground truth, with the edge labels."""
+        gt = self.full_world_graph
+        for neighbor, label in gt.graph[obj].items():
+            if isinstance(neighbor, (Receptacle, Furniture, Floor)):
+                return neighbor.name, label, gt.graph[neighbor][obj]
+        return None
+
+    def _ke_object_graph(self, receiver, name, properties, parent_name, label, opposite):
+        """
+        A graph with a copy of the object placed on parent_name, and the path of
+        parent_name to the house from the ground truth. If the receiver already
+        knows the object, the copy has no translation, so that the merge changes
+        only the receiver's edges (graph nodes can be shared between graphs).
+        """
+        gt = self.full_world_graph
+        obj = gt.get_node_from_name(name)
+        props = {k: copy.deepcopy(v) for k, v in properties.items() if k != "region"}
+        if self.world_graph[receiver].has_node(name):
+            props.pop("translation", None)
+        new_obj = type(obj)(name, props, obj.sim_handle)
+
+        graph = Graph()
+        graph.add_node(House("house", {"type": "root"}, "house_0"))
+        graph.add_node(new_obj)
+        parent = gt.get_node_from_name(parent_name)
+        path = gt.find_path(root_node=parent, end_node_types=[House])
+        graph.add_node(parent)
+        if path:
+            for node in path:
+                graph.add_node(node)
+            for node in path:
+                for neighbor, edge in path[node].items():
+                    graph.add_edge(node, neighbor, edge, path[neighbor][node])
+        graph.add_edge(new_obj, parent, label, opposite)
+        return graph
+
+    def _ke_mislocate(self, receiver, name):
+        """Reports the object to the receiver on a receptacle of another furniture."""
+        gt = self.full_world_graph
+        obj = gt.get_node_from_name(name)
+        true_furniture = gt.find_furniture_for_object(obj)
+        candidates = []
+        for rec in gt.get_all_receptacles() or []:
+            furniture = next(
+                (n for n in gt.graph[rec] if isinstance(n, Furniture)), None
+            )
+            if furniture is not None and furniture != true_furniture:
+                candidates.append((rec, furniture))
+        if not candidates:
+            return False
+        rec, furniture = candidates[int(self._ke_rng.integers(len(candidates)))]
+        props = dict(obj.properties)
+        for source in (furniture, rec):
+            if "translation" in source.properties:
+                props["translation"] = source.properties["translation"]
+                break
+        # an object on a receptacle has the edge "on" (as in the perception)
+        graph = self._ke_object_graph(receiver, name, props, rec.name, "on", flip_edge("on"))
+        self.world_graph[receiver].update(graph, self.partial_obs, self.wm_update_mode)
+        return True
+
+    def noisy_knowledge_exchange(self, same_room: bool, perceived: Dict[int, Any]):
+        """KE with noise and latency; called at every simulator step."""
+        self._ke_step += 1
+        step = self._ke_step
+        stats = self.ke_noise_stats
+        cfg = self.conf.ke_noise
+        lo = int(cfg.get("delay_min_steps", 100))
+        hi = max(lo, int(cfg.get("delay_max_steps", 400)))
+
+        # what each agent perceives itself at this step (own view, and SP in the same room)
+        for uid, subgraph in perceived.items():
+            for obj in subgraph.get_all_nodes_of_type(Object) or []:
+                self._ke_last_seen[uid][obj.name] = step
+
+        # a new encounter: new draws
+        if same_room and not self._ke_same_room_before:
+            for uid in self._ke_decisions:
+                self._ke_decisions[uid] = {}
+        self._ke_same_room_before = same_room
+
+        held = (
+            self._ke_held_object_names() if (same_room or self._ke_pending) else set()
+        )
+        if same_room:
+            robot, human = self.robot_agent_uid, self.human_agent_uid
+            known = {
+                uid: {o.name for o in (self.world_graph[uid].get_all_objects() or [])}
+                for uid in (robot, human)
+            }
+            for receiver, partner in ((robot, human), (human, robot)):
+                exclude, mislocate, delay = set(), [], []
+                for name in sorted(known[partner]):
+                    if self._ke_last_seen[receiver].get(name) == step:
+                        continue  # the receiver perceives it itself now
+                    outcome = self._ke_decisions[receiver].get(name)
+                    if outcome is None:
+                        if name in known[receiver]:
+                            # nothing new for the receiver: the same refresh as the noiseless KE
+                            continue
+                        outcome = "ok" if name in held else self._ke_draw()
+                        self._ke_decisions[receiver][name] = outcome
+                        stats["ke_share_events"] += 1
+                        stats[
+                            {
+                                "ok": "ke_shared_ok",
+                                "drop": "ke_dropped",
+                                "mislocate": "ke_mislocated",
+                                "delay": "ke_delayed",
+                            }[outcome]
+                        ] += 1
+                        if outcome == "mislocate":
+                            mislocate.append(name)
+                        elif outcome == "delay":
+                            delay.append(name)
+                    if outcome != "ok":
+                        exclude.add(name)
+                names = sorted((known[receiver] | known[partner]) - exclude)
+                if names:
+                    subgraph = self.full_world_graph.get_subgraph(names)
+                    self.world_graph[receiver].update(
+                        subgraph, self.partial_obs, self.wm_update_mode
+                    )
+                for name in mislocate:
+                    if not self._ke_mislocate(receiver, name):
+                        # no other furniture: the object is not shared instead
+                        stats["ke_mislocated"] -= 1
+                        stats["ke_dropped"] += 1
+                for name in delay:
+                    obj = self.full_world_graph.get_node_from_name(name)
+                    parent = self._ke_parent(obj)
+                    if parent is None:
+                        continue
+                    snapshot = (dict(obj.properties), *parent)
+                    due = step + int(self._ke_rng.integers(lo, hi + 1))
+                    self._ke_pending.append((due, receiver, name, step, snapshot))
+
+        # deliver the delayed objects that are due
+        waiting = []
+        for item in self._ke_pending:
+            due, receiver, name, event_step, (props, parent_name, label, opposite) = item
+            if due > step:
+                waiting.append(item)
+                continue
+            if self._ke_last_seen[receiver].get(name, -1) >= event_step or name in held:
+                stats["ke_delayed_discarded"] += 1
+                continue
+            graph = self._ke_object_graph(receiver, name, props, parent_name, label, opposite)
+            self.world_graph[receiver].update(graph, self.partial_obs, self.wm_update_mode)
+            stats["ke_delayed_delivered"] += 1
+        self._ke_pending = waiting
 
     def get_union_objects_receptacles_subgraph(self, verbose: bool = False):
         """

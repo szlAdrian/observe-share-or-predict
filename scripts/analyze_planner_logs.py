@@ -9,22 +9,38 @@ And counts:
     - Successful action executions (for each agent)
     - Failed action executions (for each agent)
     - Total replanning count (for each agent)
+
+Rates and per-episode means are reported with their standard errors (clustered by episode).
 """
 
+import argparse
 import json
 import os
 import sys
 import csv
 from pathlib import Path
-from collections import defaultdict
+
+from standard_error import mean_and_se, ratio_and_se
+
+# Counts that are also reported as mean per episode
+PER_EPISODE_METRICS = [
+    "total_executions",
+    "successful_executions",
+    "failed_executions",
+    "total_replanning_count",
+    "replanning_count_after_other_agent_is_done",
+]
 
 
-def analyze_planner_logs(experiment_folder):
+def analyze_planner_logs(experiment_folder, only_if_other_agent_finished=False):
     """
     Analyze all planner logs in the experiment folder.
     
     Args:
         experiment_folder: Path to the experiment folder (can be relative or absolute)
+        only_if_other_agent_finished: If the other agent never finishes (the episode ends at
+            the simulator step limit), count no replanning steps after the other agent is done.
+            By default all replanning steps of such an episode are counted.
     
     Returns:
         dict: Statistics for each agent
@@ -46,22 +62,15 @@ def analyze_planner_logs(experiment_folder):
     
     print(f"Found {len(log_files)} log files")
     
-    # Statistics per agent
-    agent_stats = {
-        "0": {
-            "successful_executions": 0,
-            "failed_executions": 0,
-            "total_replanning_count": 0,
-            "replanning_count_after_other_agent_is_done": 0,
-            "episodes_processed": 0,
-        },
-        "1": {
-            "successful_executions": 0,
-            "failed_executions": 0,
-            "total_replanning_count": 0,
-            "replanning_count_after_other_agent_is_done": 0,
-            "episodes_processed": 0,
+    # Statistics per agent, one value per episode
+    per_episode = {
+        agent_id: {
+            "successful_executions": [],
+            "failed_executions": [],
+            "total_replanning_count": [],
+            "replanning_count_after_other_agent_is_done": [],
         }
+        for agent_id in ["0", "1"]
     }
     
     # Process each log file
@@ -75,16 +84,15 @@ def analyze_planner_logs(experiment_folder):
                 print(f"Warning: No 'steps' key in {log_file.name}")
                 continue
             
-            agent_stats["0"]["episodes_processed"] += 1
-            agent_stats["1"]["episodes_processed"] += 1
-            
             replanning_count_0 = data["steps"][-1]["replanning_count"]["0"]
             replanning_count_1 = data["steps"][-1]["replanning_count"]["1"]
-            agent_stats["0"]["total_replanning_count"] += replanning_count_0
-            agent_stats["1"]["total_replanning_count"] += replanning_count_1
             
-            replanning_count_when_oa_is_done_0 = 0
-            replanning_count_when_oa_is_done_1 = 0
+            # These values are kept, if the other agent never finishes
+            replanning_count_when_oa_is_done_0 = replanning_count_0 if only_if_other_agent_finished else 0
+            replanning_count_when_oa_is_done_1 = replanning_count_1 if only_if_other_agent_finished else 0
+            
+            successful_executions = {"0": 0, "1": 0}
+            failed_executions = {"0": 0, "1": 0}
 
             # Track when each agent finishes to count the other agent's replanning steps after that point
             agent_0_done = False
@@ -113,19 +121,60 @@ def analyze_planner_logs(experiment_folder):
                     if response:
                         response_lower = response.lower()
                         if "success" in response_lower:
-                            agent_stats[agent_id]["successful_executions"] += 1
+                            successful_executions[agent_id] += 1
                         else:
-                            agent_stats[agent_id]["failed_executions"] += 1
+                            failed_executions[agent_id] += 1
 
-            agent_stats["0"]["replanning_count_after_other_agent_is_done"] += replanning_count_0 - replanning_count_when_oa_is_done_0
-            agent_stats["1"]["replanning_count_after_other_agent_is_done"] += replanning_count_1 - replanning_count_when_oa_is_done_1
+            for agent_id in ["0", "1"]:
+                per_episode[agent_id]["successful_executions"].append(successful_executions[agent_id])
+                per_episode[agent_id]["failed_executions"].append(failed_executions[agent_id])
+            per_episode["0"]["total_replanning_count"].append(replanning_count_0)
+            per_episode["1"]["total_replanning_count"].append(replanning_count_1)
+            per_episode["0"]["replanning_count_after_other_agent_is_done"].append(replanning_count_0 - replanning_count_when_oa_is_done_0)
+            per_episode["1"]["replanning_count_after_other_agent_is_done"].append(replanning_count_1 - replanning_count_when_oa_is_done_1)
 
         except json.JSONDecodeError as e:
             print(f"Warning: Failed to parse JSON in {log_file.name}: {e}")
         except Exception as e:
             print(f"Warning: Error processing {log_file.name}: {e}")
     
-    return agent_stats
+    return {agent_id: summarize_agent(values) for agent_id, values in per_episode.items()}
+
+
+def summarize_agent(values):
+    """
+    Aggregate the per-episode values of one agent.
+    
+    Args:
+        values: Metric name -> list with one value per episode
+    
+    Returns:
+        dict: Totals, and means per episode and rates with their standard errors
+    """
+    successful = values["successful_executions"]
+    failed = values["failed_executions"]
+    replans = values["total_replanning_count"]
+    replans_after = values["replanning_count_after_other_agent_is_done"]
+    executions = [s + f for s, f in zip(successful, failed)]
+    
+    stats = {name: sum(v) for name, v in values.items()}
+    stats["episodes_processed"] = len(successful)
+    stats["total_executions"] = sum(executions)
+    stats["success_rate"], stats["success_rate_se"] = ratio_and_se(successful, executions)
+    stats["extra_steps_rate"], stats["extra_steps_rate_se"] = ratio_and_se(replans_after, replans)
+    for name, v in {**values, "total_executions": executions}.items():
+        stats[f"{name}_mean"], stats[f"{name}_se"] = mean_and_se(v)
+    return stats
+
+
+def percent(value):
+    """Format a rate as percentage, empty if it doesn't exist."""
+    return "" if value is None else f"{100 * value:.2f}"
+
+
+def number(value):
+    """Format a mean or standard error, empty if it doesn't exist."""
+    return "" if value is None else f"{value:.4f}"
 
 
 def print_results(agent_stats):
@@ -136,27 +185,25 @@ def print_results(agent_stats):
     
     for agent_id in ["0", "1"]:
         stats = agent_stats[agent_id]
-        total_executions = stats["successful_executions"] + stats["failed_executions"]
-        success_rate = (
-            100 * stats["successful_executions"] / total_executions
-            if total_executions > 0 else 0
-        )
-        
         print(f"\nAgent {agent_id}:")
         print(f"  Episodes processed:        {stats['episodes_processed']}")
-        print(f"  Total action executions:   {total_executions}")
+        print(f"  Total action executions:   {stats['total_executions']}")
         print(f"  Successful executions:     {stats['successful_executions']}")
         print(f"  Failed executions:         {stats['failed_executions']}")
-        print(f"  Success rate:              {success_rate:.1f}%")
+        print(f"  Success rate:              {percent(stats['success_rate'])}% (SE {percent(stats['success_rate_se'])})")
         print(f"  Total replanning steps:    {stats['total_replanning_count']}")
         print(f"  Replanning steps after other agent is done: {stats['replanning_count_after_other_agent_is_done']}")
-        print(f"  Extra steps rate after other agent is done: {stats['replanning_count_after_other_agent_is_done']/stats['total_replanning_count']}" if stats['total_replanning_count'] > 0 else "N/A")
+        print(f"  Extra steps rate after other agent is done: {percent(stats['extra_steps_rate'])}% (SE {percent(stats['extra_steps_rate_se'])})")
+        print("  Mean per episode (SE):")
+        for name in PER_EPISODE_METRICS:
+            print(f"    {name}: {number(stats[f'{name}_mean'])} ({number(stats[f'{name}_se'])})")
     print("\n" + "="*80)
     
     # Summary comparison
     print("\nCOMPARISON:")
-    print(f"Agent 0 success rate: {100 * agent_stats['0']['successful_executions'] / max(1, agent_stats['0']['successful_executions'] + agent_stats['0']['failed_executions']):.1f}%")
-    print(f"Agent 1 success rate: {100 * agent_stats['1']['successful_executions'] / max(1, agent_stats['1']['successful_executions'] + agent_stats['1']['failed_executions']):.1f}%")
+    for agent_id in ["0", "1"]:
+        stats = agent_stats[agent_id]
+        print(f"Agent {agent_id} success rate: {percent(stats['success_rate'])}% (SE {percent(stats['success_rate_se'])})")
     print("="*80 + "\n")
 
 
@@ -172,57 +219,59 @@ def save_results_to_csv(agent_stats, output_file):
             'success_rate_%',
             'total_replanning_steps',
             'replanning_steps_after_other_agent_done',
-            'extra_steps_rate_after_other_agent_done_%'
+            'extra_steps_rate_after_other_agent_done_%',
+            'success_rate_se_%',
+            'extra_steps_rate_after_other_agent_done_se_%',
         ]
+        for name in PER_EPISODE_METRICS:
+            fieldnames += [f'{name}_per_episode_mean', f'{name}_per_episode_se']
         writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
         writer.writeheader()
         
         for agent_id in ["0", "1"]:
             stats = agent_stats[agent_id]
-            total_executions = stats["successful_executions"] + stats["failed_executions"]
-            success_rate = (
-                100 * stats["successful_executions"] / total_executions
-                if total_executions > 0 else 0
-            )
-            extra_steps_rate = (
-                100 * stats["replanning_count_after_other_agent_is_done"] / stats['total_replanning_count']
-                if stats['total_replanning_count'] > 0 else 0
-            )
-            
             writer.writerow({
                 'agent_id': agent_id,
                 'episodes_processed': stats['episodes_processed'],
-                'total_action_executions': total_executions,
+                'total_action_executions': stats['total_executions'],
                 'successful_executions': stats['successful_executions'],
                 'failed_executions': stats['failed_executions'],
-                'success_rate_%': f"{success_rate:.2f}",
+                'success_rate_%': percent(stats['success_rate']),
                 'total_replanning_steps': stats['total_replanning_count'],
                 'replanning_steps_after_other_agent_done': stats['replanning_count_after_other_agent_is_done'],
-                'extra_steps_rate_after_other_agent_done_%': f"{extra_steps_rate:.2f}"
+                'extra_steps_rate_after_other_agent_done_%': percent(stats['extra_steps_rate']),
+                'success_rate_se_%': percent(stats['success_rate_se']),
+                'extra_steps_rate_after_other_agent_done_se_%': percent(stats['extra_steps_rate_se']),
+                **{
+                    f'{name}_per_episode_{kind}': number(stats[f'{name}_{kind}'])
+                    for name in PER_EPISODE_METRICS for kind in ('mean', 'se')
+                },
             })
 
 
 def main():
     """Main entry point."""
-    if len(sys.argv) < 2:
-        print("Usage: python analyze_planner_logs.py <experiment_folder_path> [output_csv_file]")
-        print("\nExample:")
-        print("  python analyze_planner_logs.py ./outputs/my_experiment")
-        print("  python analyze_planner_logs.py ./outputs/my_experiment results.csv")
-        sys.exit(1)
-    
-    experiment_folder = sys.argv[1]
+    parser = argparse.ArgumentParser(description="Analyze the planner logs of an experiment.")
+    parser.add_argument("experiment_folder", help="Path to the experiment folder, e.g. ./outputs/my_experiment")
+    parser.add_argument("output_csv", nargs="?", help="Output CSV file (default: in the results folder)")
+    parser.add_argument(
+        "--only-if-other-agent-finished",
+        action="store_true",
+        help="don't count replanning steps as done after the other agent finished, if it never finished",
+    )
+    args = parser.parse_args()
+    experiment_folder = args.experiment_folder
     
     # Set default output CSV path in experiment folder's results directory
     exp_path = Path(experiment_folder).resolve()
     default_csv = exp_path / "results" / "successfull_rate_and_extra_replans.csv"
     
     # Optional: output CSV file (can override the default)
-    output_csv = sys.argv[2] if len(sys.argv) > 2 else str(default_csv)
+    output_csv = args.output_csv or str(default_csv)
     
     print(f"Analyzing planner logs in: {experiment_folder}")
     
-    agent_stats = analyze_planner_logs(experiment_folder)
+    agent_stats = analyze_planner_logs(experiment_folder, args.only_if_other_agent_finished)
     print_results(agent_stats)
     
     # Save results to CSV

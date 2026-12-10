@@ -181,7 +181,8 @@ def run_eval(config):
     fix_config(config)
     # Setup a seed
     # seed = 48212516
-    seed = 47668090
+    # Default seed; override from the command line with +seed=<int>
+    seed = int(config.get("seed", 47668090))
     t0 = time.time()
     # Setup config
     config = setup_config(config, seed)
@@ -911,6 +912,16 @@ def run_planner(config, dataset: CollaborationDatasetV0 = None, conn=None):
                     #                 stats_keys.add(f"action_{action_name}_{metric_name}_{agent_id}")
                     #                 info[f"action_{action_name}_{metric_name}_{agent_id}"] = metric_value
                     
+                    # counts of the noisy Knowledge Exchange (only configs with ke_noise.prob > 0)
+                    # and of the sender tag (only configs with ke_sender_tag: True)
+                    ke_stats = {
+                        **(getattr(env_interface, "ke_noise_stats", None) or {}),
+                        **(getattr(env_interface, "ke_tag_stats", None) or {}),
+                    }
+                    for ke_key, ke_value in ke_stats.items():
+                        stats_keys.add(ke_key)
+                        info[ke_key] = ke_value
+
                     # print('**********************************')
                     # print(f'info:  {info}')
                     # print(f'stats_keys: {stats_keys}')

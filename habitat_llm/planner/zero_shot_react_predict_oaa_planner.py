@@ -6,7 +6,6 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, Tuple, Union, List
 from hydra.utils import instantiate
 
-from build.lib.habitat_llm.planner.zero_shot_react_planner import ZeroShotReactPlanner
 from habitat_llm.llm.instruct.utils import get_objects_descr, get_world_descr
 from habitat_llm.planner import ZeroShotReactPlanner
 from habitat_llm.utils.grammar import (
